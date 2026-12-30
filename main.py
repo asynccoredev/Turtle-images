@@ -3,6 +3,9 @@ import tkinter as tk
 from tkinter import filedialog
 from sys import argv
 import re
+import random
+import os
+
 COMHELP = """
 goto x y - переход в точку по координатам x y
 line x - провести линию вперёд на x шагов
@@ -26,15 +29,22 @@ fillcolor x - установить цвет заливки на x
 fillon - начать заливку фигуры
 filloff - закончить заливку фигуры
 var имя = значение - создать переменную (можно имя + - * значение)
+rand a x - записать в a случайное число от 0 до x
+proc имя ... end - описать процедуру
+call имя - выполнить процедуру
+import файл.tim - загрузить команды и процедуры из файла
 repeat n ... end - повторить блок команд n раз
 # - комментарий
 """
 COMMANDS = {'goto', 'line', 'turnleft', 'turnright', 'circle', 'semicircle',
             'write', 'penup', 'pendown', 'speed', 'dot', 'hide', 'show',
             'pencolor', 'bgcolor', 'pensize', 'home',
-            'fillcolor', 'fillon', 'filloff', 'var', 'repeat', 'end'}
+            'fillcolor', 'fillon', 'filloff', 'var', 'repeat', 'end',
+            'proc', 'call', 'import', 'rand'}
 t = None
 variables = {}
+procedures = {}
+current_dir = None
 steps = 0
 MAX_STEPS = 100000
 
@@ -88,7 +98,58 @@ def on_modified(event):
     editor.edit_modified(False)
     highlight()
 
+def collect_procs(lines):
+    """Вырезает определения proc из потока строк и регистрирует их."""
+    procs = {}
+    rest = []
+    i = 0
+    while i < len(lines):
+        raw = lines[i].split('#', 1)[0].strip()
+        words = raw.split()
+        if words and words[0] == 'proc':
+            if len(words) < 2:
+                report_error("proc без имени\n")
+                i += 1
+                continue
+            name = words[1]
+            depth, j, body = 1, i + 1, []
+            while j < len(lines):
+                inner = lines[j].split('#', 1)[0].strip().split()
+                if inner and inner[0] in ('proc', 'repeat'):
+                    depth += 1
+                elif inner and inner[0] == 'end':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                body.append(lines[j])
+                j += 1
+            if depth != 0:
+                report_error(f"proc {name} без end\n")
+                j = len(lines)
+            procs[name] = body
+            i = j + 1
+            continue
+        rest.append(lines[i])
+        i += 1
+    return procs, rest
+
+def do_import(name):
+    path = name
+    if current_dir and not os.path.isabs(path):
+        path = os.path.join(current_dir, path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        report_error(f"Не удалось открыть файл: {path}\n")
+        return
+    procs, rest = collect_procs(lines)
+    procedures.update(procs)
+    run_lines(rest)
+
 def run_lines(lines):
+    procs, lines = collect_procs(lines)
+    procedures.update(procs)
     i = 0
     while i < len(lines):
         raw = lines[i].split('#', 1)[0].strip()
@@ -115,7 +176,7 @@ def run_lines(lines):
             i += 1
             continue
         if words[0] == 'end':
-            report_error("end без repeat\n")
+            report_error("end без repeat или proc\n")
             i += 1
             continue
         if words[0] == 'repeat':
@@ -128,7 +189,7 @@ def run_lines(lines):
             depth, j, block = 1, i + 1, []
             while j < len(lines):
                 inner = lines[j].split('#', 1)[0].strip().split()
-                if inner and inner[0] == 'repeat':
+                if inner and inner[0] in ('repeat', 'proc'):
                     depth += 1
                 elif inner and inner[0] == 'end':
                     depth -= 1
@@ -146,12 +207,40 @@ def run_lines(lines):
                 return
             i = j + 1
             continue
+        if words[0] == 'call':
+            if len(words) < 2 or words[1] not in procedures:
+                report_error(f"Неизвестная процедура: {words[1] if len(words) > 1 else '?'}\n")
+            else:
+                try:
+                    run_lines(procedures[words[1]])
+                except StopExecution:
+                    return
+            i += 1
+            continue
+        if words[0] == 'import':
+            if len(words) > 1:
+                do_import(words[1])
+            else:
+                report_error("import без имени файла\n")
+            i += 1
+            continue
+        if words[0] == 'rand':
+            try:
+                x = get_value(words[2])
+            except (ValueError, IndexError, tk.TclError):
+                report_error(f"Некорректная команда: {raw}\n")
+            else:
+                variables[words[1]] = random.randint(0, x)
+            i += 1
+            continue
         processing(raw)
         i += 1
 
 def run_lines_safe(lines):
     global steps
     steps = 0
+    variables.clear()
+    procedures.clear()
     try:
         run_lines(lines)
     except StopExecution:
@@ -229,12 +318,14 @@ def processing(string):
 
 def openimg(name):
     if not name: return
+    global current_dir
     with open(name, encoding="utf-8") as a:
         commands = a.read()
     editor.delete('1.0', 'end')
     editor.insert('1.0', commands)
     highlight()
     t.reset()
+    current_dir = os.path.dirname(os.path.abspath(name))
     run_lines_safe(commands.splitlines())
 
 def tk_openimg():
@@ -243,6 +334,7 @@ def tk_openimg():
 if len(argv) > 1:
     t = turtle
     screen = turtle
+    current_dir = os.path.dirname(os.path.abspath(argv[1]))
     with open(argv[1], encoding="utf-8") as f:
         run_lines_safe(f.readlines())
     turtle.done()
@@ -274,7 +366,7 @@ else:
     editor.tag_configure('number', foreground='#008800')
     editor.tag_configure('error', foreground='#cc0000')
     editor.bind('<<Modified>>', on_modified)
-    editor.insert('1.0', "# Спираль\npencolor blue\nvar len = 10\nrepeat 40\n  line len\n  turnright 90\n  var len = len + 4\nend\n")
+    editor.insert('1.0', "# Веер квадратов\nproc square\n  repeat 4\n    line 60\n    turnleft 90\n  end\nend\nrepeat 5\n  call square\n  penup\n  turnright 20\n  pendown\nend\n")
     editor.edit_modified(True)
 
     window_text = tk.Text(panel, wrap=tk.WORD, bg="#f5f5f5", state=tk.DISABLED)
