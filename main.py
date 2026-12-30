@@ -83,7 +83,6 @@ def processing(string):
 def openimg(name):
     if not name: return
     with open(name, encoding="utf-8") as a:
-        a.readline()
         commands = a.readlines()
     t.reset()
     for command in commands: processing(command)
