@@ -1,0 +1,19 @@
+# Веер квадратов со сменой цвета
+
+speed 0
+pencolor blue
+hide
+
+proc square s
+  repeat 4
+    line s
+    turnleft 90
+  end
+end
+
+repeat 18
+  call square 80
+  penup
+  turnright 10
+  pendown
+end
