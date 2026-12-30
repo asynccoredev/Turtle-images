@@ -1,0 +1,9 @@
+pencolor red
+repeat 100
+  rand x 400
+  rand y 400
+  penup
+  goto x y
+  pendown
+  dot 8
+end
