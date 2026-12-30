@@ -14,8 +14,13 @@ penup - поднять перо
 pendown - опустить перо
 speed x - установить скорость в x
 dot - нарисовать точку
+dot x - нарисовать точку с размером x
 hide - скрыть черепашку
 show - показать черепашку
+pencolor x - изменить цвет пера на x
+bgcolor x - изменить цвет фона на x
+pensize x - установить толщину пера в x
+home - переход в центр
 # - комментарий
 """
 t = None
@@ -71,14 +76,25 @@ def processing(string):
         elif command[0] == 'speed':
             t.speed(max(0, min(10, int(command[1]))))
         elif command[0] == 'dot':
-            t.dot()
+            if len(command) > 1:
+                t.dot(int(command[1]))
+            else:
+                t.dot()
         elif command[0] == 'hide':
             t.hideturtle()
         elif command[0] == 'show':
             t.showturtle()
+        elif command[0] == 'pencolor':
+            t.color(command[1])
+        elif command[0] == 'bgcolor':
+            screen.bgcolor(command[1])
+        elif command[0] == 'pensize':
+            t.pensize(int(command[1]))
+        elif command[0] == 'home':
+            t.home()
         else:
             report_error(f"Неизвестная команда: {command[0]}\n")
-    except (ValueError, IndexError):
+    except (ValueError, IndexError, tk.TclError):
         report_error(f"Некорректная команда: {string.strip()}\n")
 def openimg(name):
     if not name: return
@@ -91,6 +107,7 @@ def tk_openimg():
     openimg(name)
 if len(argv) > 1:
     t = turtle
+    screen = turtle
     openimg(argv[1])
     turtle.done()
 else:
