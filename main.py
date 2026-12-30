@@ -5,6 +5,7 @@ from sys import argv
 import re
 import random
 import os
+import time
 
 COMHELP = """
 goto x y - переход в точку по координатам x y
@@ -28,10 +29,12 @@ home - переход в центр
 fillcolor x - установить цвет заливки на x
 fillon - начать заливку фигуры
 filloff - закончить заливку фигуры
+clear - стереть рисунок
+pause x - пауза x миллисекунд
 var имя = значение - создать переменную (можно имя + - * значение)
 rand a x - записать в a случайное число от 0 до x
-proc имя ... end - описать процедуру
-call имя - выполнить процедуру
+proc имя a b ... end - описать процедуру с параметрами
+call имя x y - выполнить процедуру с аргументами
 import файл.tim - загрузить команды и процедуры из файла
 repeat n ... end - повторить блок команд n раз
 # - комментарий
@@ -39,8 +42,8 @@ repeat n ... end - повторить блок команд n раз
 COMMANDS = {'goto', 'line', 'turnleft', 'turnright', 'circle', 'semicircle',
             'write', 'penup', 'pendown', 'speed', 'dot', 'hide', 'show',
             'pencolor', 'bgcolor', 'pensize', 'home',
-            'fillcolor', 'fillon', 'filloff', 'var', 'repeat', 'end',
-            'proc', 'call', 'import', 'rand'}
+            'fillcolor', 'fillon', 'filloff', 'clear', 'pause',
+            'var', 'repeat', 'end', 'proc', 'call', 'import', 'rand'}
 t = None
 variables = {}
 procedures = {}
@@ -75,6 +78,18 @@ def step_guard():
         report_error("Превышен лимит шагов — возможно, бесконечный цикл\n")
         raise StopExecution
 
+def do_pause(ms):
+    ms = max(0, ms)
+    try:
+        end = time.time() + ms / 1000
+        while time.time() < end:
+            root.update()
+            time.sleep(0.01)
+    except NameError:
+        time.sleep(ms / 1000)
+    except tk.TclError:
+        pass
+
 def highlight(event=None):
     editor.tag_remove('comment', '1.0', 'end')
     editor.tag_remove('keyword', '1.0', 'end')
@@ -93,6 +108,31 @@ def highlight(event=None):
                     editor.tag_add('error', f'{i}.{match.start()}', f'{i}.{match.end()}')
             elif re.fullmatch(r'-?\d+', word):
                 editor.tag_add('number', f'{i}.{match.start()}', f'{i}.{match.end()}')
+    update_line_numbers()
+
+def update_line_numbers():
+    count = int(editor.index('end-1c').split('.')[0])
+    linenumbers.config(state=tk.NORMAL)
+    linenumbers.delete('1.0', 'end')
+    linenumbers.insert('1.0', '\n'.join(str(i) for i in range(1, count + 1)))
+    linenumbers.config(state=tk.DISABLED)
+    linenumbers.yview_moveto(editor.yview()[0])
+
+def autocomplete(event):
+    insert = editor.index('insert')
+    line, col = insert.split('.')
+    before = editor.get(f'{line}.0', insert)
+    parts = before.split()
+    word = parts[-1] if parts else ''
+    if not word:
+        return 'break'
+    matches = sorted(c for c in COMMANDS if c.startswith(word.lower()) and c != word.lower())
+    if len(matches) == 1:
+        editor.delete(f'{line}.{int(col) - len(word)}', insert)
+        editor.insert(insert, matches[0] + ' ')
+    elif len(matches) > 1:
+        report_error('Возможные команды: ' + ' '.join(matches) + '\n')
+    return 'break'
 
 def on_modified(event):
     editor.edit_modified(False)
@@ -112,6 +152,7 @@ def collect_procs(lines):
                 i += 1
                 continue
             name = words[1]
+            params = words[2:]
             depth, j, body = 1, i + 1, []
             while j < len(lines):
                 inner = lines[j].split('#', 1)[0].strip().split()
@@ -126,7 +167,7 @@ def collect_procs(lines):
             if depth != 0:
                 report_error(f"proc {name} без end\n")
                 j = len(lines)
-            procs[name] = body
+            procs[name] = (params, body)
             i = j + 1
             continue
         rest.append(lines[i])
@@ -208,13 +249,33 @@ def run_lines(lines):
             i = j + 1
             continue
         if words[0] == 'call':
-            if len(words) < 2 or words[1] not in procedures:
-                report_error(f"Неизвестная процедура: {words[1] if len(words) > 1 else '?'}\n")
+            name = words[1] if len(words) > 1 else '?'
+            if name not in procedures:
+                report_error(f"Неизвестная процедура: {name}\n")
             else:
-                try:
-                    run_lines(procedures[words[1]])
-                except StopExecution:
-                    return
+                params, body = procedures[name]
+                args = words[2:]
+                if len(args) != len(params):
+                    report_error(f"Процедура {name} ожидает {len(params)} аргумент(ов)\n")
+                else:
+                    try:
+                        values = [get_value(a) for a in args]
+                    except ValueError:
+                        report_error(f"Некорректный аргумент у call {name}\n")
+                        i += 1
+                        continue
+                    saved = {p: variables.get(p) for p in params}
+                    for p, v in zip(params, values):
+                        variables[p] = v
+                    try:
+                        run_lines(body)
+                    except StopExecution:
+                        return
+                    for p in params:
+                        if saved[p] is None:
+                            variables.pop(p, None)
+                        else:
+                            variables[p] = saved[p]
             i += 1
             continue
         if words[0] == 'import':
@@ -257,6 +318,14 @@ def save_file():
     if not name: return
     with open(name, "w", encoding="utf-8") as f:
         f.write(editor.get('1.0', 'end').strip() + "\n")
+
+def ctrl_save(event=None):
+    save_file()
+    return 'break'
+
+def ctrl_run(event=None):
+    run_editor()
+    return 'break'
 
 def processing(string):
     string = string.split('#', 1)[0].strip()
@@ -311,6 +380,10 @@ def processing(string):
             t.begin_fill()
         elif command[0] == 'filloff':
             t.end_fill()
+        elif command[0] == 'clear':
+            t.clear()
+        elif command[0] == 'pause':
+            do_pause(get_value(command[1]))
         else:
             report_error(f"Неизвестная команда: {command[0]}\n")
     except (ValueError, IndexError, tk.TclError):
@@ -358,15 +431,35 @@ else:
     button_clear = tk.Button(buttons, text="Очистить", command=lambda: t.reset())
     button_clear.pack(side=tk.LEFT)
 
-    editor = tk.Text(panel, height=10, wrap=tk.WORD, bg="#ffffff",
+    editframe = tk.Frame(panel)
+    editframe.pack(fill=tk.X, pady=(0, 5))
+    linenumbers = tk.Text(editframe, width=4, bg="#f0f0f0", fg="#999999",
+                          font=("Consolas", 10), state=tk.DISABLED)
+    linenumbers.pack(side=tk.LEFT, fill=tk.Y)
+
+    editor = tk.Text(editframe, height=10, wrap=tk.WORD, bg="#ffffff",
                      font=("Consolas", 10), undo=True)
-    editor.pack(fill=tk.X, pady=(0, 5))
+    editor.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+    edit_scroll = tk.Scrollbar(editframe, orient=tk.VERTICAL, command=editor.yview)
+    edit_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+    def sync_scroll(first, last):
+        linenumbers.yview_moveto(first)
+        edit_scroll.set(first, last)
+    editor.configure(yscrollcommand=sync_scroll)
+
     editor.tag_configure('comment', foreground='#888888')
     editor.tag_configure('keyword', foreground='#0000cc')
     editor.tag_configure('number', foreground='#008800')
     editor.tag_configure('error', foreground='#cc0000')
     editor.bind('<<Modified>>', on_modified)
-    editor.insert('1.0', "# Веер квадратов\nproc square\n  repeat 4\n    line 60\n    turnleft 90\n  end\nend\nrepeat 5\n  call square\n  penup\n  turnright 20\n  pendown\nend\n")
+    editor.bind('<Tab>', autocomplete)
+    editor.bind('<Control-s>', ctrl_save)
+    editor.bind('<Control-Return>', ctrl_run)
+    root.bind('<Control-s>', ctrl_save)
+    root.bind('<Control-Return>', ctrl_run)
+    editor.insert('1.0', "# Паучок из процедур\nproc leg len ang\n  line len\n  turnleft ang\n  line len\n  turnleft 180\n  penup\n  line len\n  turnleft 180\n  pendown\n  turnleft 180 - ang\nend\nrepeat 8\n  call leg 50 45\nend\n")
     editor.edit_modified(True)
 
     window_text = tk.Text(panel, wrap=tk.WORD, bg="#f5f5f5", state=tk.DISABLED)
