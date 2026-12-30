@@ -48,16 +48,16 @@ def highlight(event=None):
     editor.tag_remove('comment', '1.0', 'end')
     editor.tag_remove('keyword', '1.0', 'end')
     editor.tag_remove('number', '1.0', 'end')
-    for i, raw in enumerate(editor.get('1.0', 'end').splitlines(), start=1):
-        code = raw.split('#', 1)[0]
-        if '#' in raw:
-            editor.tag_add('comment', f'{i}.{raw.index("#")}', f'{i}.{len(raw)}')
-        for match in re.finditer(r'\S+', code):
-            word = match.group()
-            if match.start() == 0 and word in COMMANDS:
+    editor.tag_remove('error', '1.0', 'end')
+    for match in re.finditer(r'\S+', code):
+        word = match.group()
+        if match.start() == 0:
+            if word in COMMANDS:
                 editor.tag_add('keyword', f'{i}.{match.start()}', f'{i}.{match.end()}')
-            elif re.fullmatch(r'-?\d+', word):
-                editor.tag_add('number', f'{i}.{match.start()}', f'{i}.{match.end()}')
+            else:
+                editor.tag_add('error', f'{i}.{match.start()}', f'{i}.{match.end()}')
+        elif re.fullmatch(r'-?\d+', word):
+            editor.tag_add('number', f'{i}.{match.start()}', f'{i}.{match.end()}')
 
 def on_modified(event):
     editor.edit_modified(False)
@@ -189,6 +189,7 @@ else:
     editor.tag_configure('comment', foreground='#888888')
     editor.tag_configure('keyword', foreground='#0000cc')
     editor.tag_configure('number', foreground='#008800')
+    editor.tag_configure('error', foreground='#cc0000')
     editor.bind('<<Modified>>', on_modified)
     editor.insert('1.0', "# Пишите команды здесь и нажимайте Выполнить\nline 100\n")
     editor.edit_modified(True)
