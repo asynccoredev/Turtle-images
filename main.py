@@ -25,13 +25,22 @@ home - переход в центр
 fillcolor x - установить цвет заливки на x
 fillon - начать заливку фигуры
 filloff - закончить заливку фигуры
+var имя = значение - создать переменную (можно имя + - * значение)
+repeat n ... end - повторить блок команд n раз
 # - комментарий
 """
 COMMANDS = {'goto', 'line', 'turnleft', 'turnright', 'circle', 'semicircle',
             'write', 'penup', 'pendown', 'speed', 'dot', 'hide', 'show',
             'pencolor', 'bgcolor', 'pensize', 'home',
-            'fillcolor', 'fillon', 'filloff'}
+            'fillcolor', 'fillon', 'filloff', 'var', 'repeat', 'end'}
 t = None
+variables = {}
+steps = 0
+MAX_STEPS = 100000
+
+class StopExecution(Exception):
+    pass
+
 def report_error(message):
     try:
         write_to_window(window_text, message)
@@ -44,29 +53,113 @@ def write_to_window(text_widget, message):
     text_widget.see(tk.END)
     text_widget.config(state=tk.DISABLED)
 
+def get_value(token):
+    if token in variables:
+        return variables[token]
+    return int(token)
+
+def step_guard():
+    global steps
+    steps += 1
+    if steps > MAX_STEPS:
+        report_error("Превышен лимит шагов — возможно, бесконечный цикл\n")
+        raise StopExecution
+
 def highlight(event=None):
     editor.tag_remove('comment', '1.0', 'end')
     editor.tag_remove('keyword', '1.0', 'end')
     editor.tag_remove('number', '1.0', 'end')
     editor.tag_remove('error', '1.0', 'end')
-    for match in re.finditer(r'\S+', code):
-        word = match.group()
-        if match.start() == 0:
-            if word in COMMANDS:
-                editor.tag_add('keyword', f'{i}.{match.start()}', f'{i}.{match.end()}')
-            else:
-                editor.tag_add('error', f'{i}.{match.start()}', f'{i}.{match.end()}')
-        elif re.fullmatch(r'-?\d+', word):
-            editor.tag_add('number', f'{i}.{match.start()}', f'{i}.{match.end()}')
+    for i, raw in enumerate(editor.get('1.0', 'end').splitlines(), start=1):
+        code = raw.split('#', 1)[0]
+        if '#' in raw:
+            editor.tag_add('comment', f'{i}.{raw.index("#")}', f'{i}.{len(raw)}')
+        for match in re.finditer(r'\S+', code):
+            word = match.group()
+            if match.start() == 0:
+                if word in COMMANDS:
+                    editor.tag_add('keyword', f'{i}.{match.start()}', f'{i}.{match.end()}')
+                else:
+                    editor.tag_add('error', f'{i}.{match.start()}', f'{i}.{match.end()}')
+            elif re.fullmatch(r'-?\d+', word):
+                editor.tag_add('number', f'{i}.{match.start()}', f'{i}.{match.end()}')
 
 def on_modified(event):
     editor.edit_modified(False)
     highlight()
 
+def run_lines(lines):
+    i = 0
+    while i < len(lines):
+        raw = lines[i].split('#', 1)[0].strip()
+        if not raw:
+            i += 1
+            continue
+        words = raw.split()
+        step_guard()
+        if words[0] == 'var':
+            try:
+                if len(words) < 4 or words[2] != '=':
+                    raise ValueError
+                name, value_words = words[1], words[3:]
+                if len(value_words) == 1:
+                    variables[name] = get_value(value_words[0])
+                elif len(value_words) == 3 and value_words[1] in '+-*':
+                    a, b = get_value(value_words[0]), get_value(value_words[2])
+                    variables[name] = a + b if value_words[1] == '+' else (
+                                      a - b if value_words[1] == '-' else a * b)
+                else:
+                    raise ValueError
+            except (ValueError, tk.TclError):
+                report_error(f"Некорректная команда: {raw}\n")
+            i += 1
+            continue
+        if words[0] == 'end':
+            report_error("end без repeat\n")
+            i += 1
+            continue
+        if words[0] == 'repeat':
+            try:
+                n = get_value(words[1])
+            except (ValueError, tk.TclError):
+                report_error(f"Некорректная команда: {raw}\n")
+                i += 1
+                continue
+            depth, j, block = 1, i + 1, []
+            while j < len(lines):
+                inner = lines[j].split('#', 1)[0].strip().split()
+                if inner and inner[0] == 'repeat':
+                    depth += 1
+                elif inner and inner[0] == 'end':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                block.append(lines[j])
+                j += 1
+            if depth != 0:
+                report_error("repeat без end\n")
+                break
+            try:
+                for _ in range(max(0, n)):
+                    run_lines(block)
+            except StopExecution:
+                return
+            i = j + 1
+            continue
+        processing(raw)
+        i += 1
+
+def run_lines_safe(lines):
+    global steps
+    steps = 0
+    try:
+        run_lines(lines)
+    except StopExecution:
+        pass
+
 def run_editor():
     t.reset()
-    for line in editor.get('1.0', 'end').splitlines():
-        processing(line)
+    run_lines_safe(editor.get('1.0', 'end').splitlines())
     report_error("Готово\n")
 
 def save_file():
@@ -83,41 +176,32 @@ def processing(string):
     command = string.split()
     try:
         if command[0] == 'line':
-            a = int(command[1])
-            t.forward(a)
+            t.forward(get_value(command[1]))
         elif command[0] == 'turnleft':
-            a = int(command[1])
-            t.left(a)
+            t.left(get_value(command[1]))
         elif command[0] == 'turnright':
-            a = int(command[1])
-            t.right(a)
+            t.right(get_value(command[1]))
         elif command[0] == 'goto':
             is_down = t.isdown()
-            x = int(command[1])
-            y = int(command[2])
             t.up()
-            t.goto(x, y)
+            t.goto(get_value(command[1]), get_value(command[2]))
             if is_down:
                 t.down()
         elif command[0] == 'circle':
-            a = int(command[1])
-            t.circle(a)
+            t.circle(get_value(command[1]))
         elif command[0] == 'semicircle':
-            an = int(command[1])
-            b = int(command[2])
-            t.circle(an, b)
+            t.circle(get_value(command[1]), get_value(command[2]))
         elif command[0] == 'write':
-            a = ' '.join(command[1:])
-            t.write(a)
+            t.write(' '.join(command[1:]))
         elif command[0] == 'penup':
             t.penup()
         elif command[0] == 'pendown':
             t.pendown()
         elif command[0] == 'speed':
-            t.speed(max(0, min(10, int(command[1]))))
+            t.speed(max(0, min(10, get_value(command[1]))))
         elif command[0] == 'dot':
             if len(command) > 1:
-                t.dot(int(command[1]))
+                t.dot(get_value(command[1]))
             else:
                 t.dot()
         elif command[0] == 'hide':
@@ -125,15 +209,15 @@ def processing(string):
         elif command[0] == 'show':
             t.showturtle()
         elif command[0] == 'pencolor':
-            t.color(command[1])
+            t.color(variables.get(command[1], command[1]))
         elif command[0] == 'bgcolor':
-            screen.bgcolor(command[1])
+            screen.bgcolor(variables.get(command[1], command[1]))
         elif command[0] == 'pensize':
-            t.pensize(int(command[1]))
+            t.pensize(get_value(command[1]))
         elif command[0] == 'home':
             t.home()
         elif command[0] == 'fillcolor':
-            t.fillcolor(command[1])
+            t.fillcolor(variables.get(command[1], command[1]))
         elif command[0] == 'fillon':
             t.begin_fill()
         elif command[0] == 'filloff':
@@ -142,6 +226,7 @@ def processing(string):
             report_error(f"Неизвестная команда: {command[0]}\n")
     except (ValueError, IndexError, tk.TclError):
         report_error(f"Некорректная команда: {string.strip()}\n")
+
 def openimg(name):
     if not name: return
     with open(name, encoding="utf-8") as a:
@@ -150,8 +235,7 @@ def openimg(name):
     editor.insert('1.0', commands)
     highlight()
     t.reset()
-    for line in commands.splitlines():
-        processing(line)
+    run_lines_safe(commands.splitlines())
 
 def tk_openimg():
     name = filedialog.askopenfilename(title="Выберите файл", filetypes=[("Файлы изображений turtle images", "*.tim")])
@@ -160,8 +244,7 @@ if len(argv) > 1:
     t = turtle
     screen = turtle
     with open(argv[1], encoding="utf-8") as f:
-        for line in f:
-            processing(line)
+        run_lines_safe(f.readlines())
     turtle.done()
 else:
     root = tk.Tk()
@@ -176,10 +259,10 @@ else:
     buttons.pack(fill=tk.X, pady=(0, 5))
     button_open = tk.Button(buttons, text="Открыть файл", command=tk_openimg)
     button_open.pack(side=tk.LEFT, padx=(0, 5))
-    button_run = tk.Button(buttons, text="Выполнить", command=run_editor)
-    button_run.pack(side=tk.LEFT, padx=(0, 5))
     button_save = tk.Button(buttons, text="Сохранить", command=save_file)
     button_save.pack(side=tk.LEFT, padx=(0, 5))
+    button_run = tk.Button(buttons, text="Выполнить", command=run_editor)
+    button_run.pack(side=tk.LEFT, padx=(0, 5))
     button_clear = tk.Button(buttons, text="Очистить", command=lambda: t.reset())
     button_clear.pack(side=tk.LEFT)
 
@@ -191,7 +274,7 @@ else:
     editor.tag_configure('number', foreground='#008800')
     editor.tag_configure('error', foreground='#cc0000')
     editor.bind('<<Modified>>', on_modified)
-    editor.insert('1.0', "# Пишите команды здесь и нажимайте Выполнить\nline 100\n")
+    editor.insert('1.0', "# Спираль\npencolor blue\nvar len = 10\nrepeat 40\n  line len\n  turnright 90\n  var len = len + 4\nend\n")
     editor.edit_modified(True)
 
     window_text = tk.Text(panel, wrap=tk.WORD, bg="#f5f5f5", state=tk.DISABLED)
