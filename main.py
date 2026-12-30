@@ -22,10 +22,15 @@ pencolor x - изменить цвет пера на x
 bgcolor x - изменить цвет фона на x
 pensize x - установить толщину пера в x
 home - переход в центр
+fillcolor x - установить цвет заливки на x
+fillon - начать заливку фигуры
+filloff - закончить заливку фигуры
 # - комментарий
 """
-COMMANDS = {'goto', 'line', 'turnleft', 'turnright', 'circle', 'semicircle', 'write', 'penup',
-            'pendown', 'speed', 'dot', 'hide', 'show', 'pencolor', 'bgcolor', 'pensize', 'home'}
+COMMANDS = {'goto', 'line', 'turnleft', 'turnright', 'circle', 'semicircle',
+            'write', 'penup', 'pendown', 'speed', 'dot', 'hide', 'show',
+            'pencolor', 'bgcolor', 'pensize', 'home',
+            'fillcolor', 'fillon', 'filloff'}
 t = None
 def report_error(message):
     try:
@@ -63,6 +68,13 @@ def run_editor():
     for line in editor.get('1.0', 'end').splitlines():
         processing(line)
     report_error("Готово\n")
+
+def save_file():
+    name = filedialog.asksaveasfilename(title="Сохранить файл", defaultextension=".tim",
+        filetypes=[("Файлы изображений turtle images", "*.tim")])
+    if not name: return
+    with open(name, "w", encoding="utf-8") as f:
+        f.write(editor.get('1.0', 'end').strip() + "\n")
 
 def processing(string):
     string = string.split('#', 1)[0].strip()
@@ -120,6 +132,12 @@ def processing(string):
             t.pensize(int(command[1]))
         elif command[0] == 'home':
             t.home()
+        elif command[0] == 'fillcolor':
+            t.fillcolor(command[1])
+        elif command[0] == 'fillon':
+            t.begin_fill()
+        elif command[0] == 'filloff':
+            t.end_fill()
         else:
             report_error(f"Неизвестная команда: {command[0]}\n")
     except (ValueError, IndexError, tk.TclError):
@@ -160,6 +178,8 @@ else:
     button_open.pack(side=tk.LEFT, padx=(0, 5))
     button_run = tk.Button(buttons, text="Выполнить", command=run_editor)
     button_run.pack(side=tk.LEFT, padx=(0, 5))
+    button_save = tk.Button(buttons, text="Сохранить", command=save_file)
+    button_save.pack(side=tk.LEFT, padx=(0, 5))
     button_clear = tk.Button(buttons, text="Очистить", command=lambda: t.reset())
     button_clear.pack(side=tk.LEFT)
 
